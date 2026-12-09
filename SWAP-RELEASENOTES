@@ -1,4 +1,16 @@
 ================================================================================
+ror-1.4.12 Released Thu Dec 9 00:00:00 CST 2026
+================================================================================
+* [hotfix] ctrip-monitor-port reset 0 bug (#468)
+* [fix] fix bug of ratelimit for masterhost client
+* [refactor] move CLIENT_SWAP_xx flags to c->swap_flags
+* [feat] intercept swap-unsupported hyperloglog commands (#464)
+* [fix] child process opens column family with read_only interface
+* [feat] swap: mark unsupported commands (XADD non-deterministic variants) as swap-error (#457)
+* [fix] add ziplist->listpack data conversion during loading rordb
+* [fix] initStatsSwap moved to InitServerLast
+
+================================================================================
 ror-1.4.11 Released Tue Jun 2 00:00:00 CST 2026
 ================================================================================
 * [hotfix] smove crash bug
