@@ -200,6 +200,9 @@ start_server {tags {"introspection"}} {
             swap-cuckoo-filter-estimated-keys
             ctrip-monitor-port
             swap-persist-enabled
+            swap-cuckoo-filter-expansion-policy
+            swap-cuckoo-filter-estimated-keys
+            swap-cuckoo-filter-max-table-size
         }
 
         if {!$::tls} {

@@ -274,6 +274,14 @@ typedef struct swapBatchLimitsConfig {
     /* cuckoo filter */ \
     int swap_cuckoo_filter_enabled; \
     int swap_cuckoo_filter_bit_type; \
+    int swap_cuckoo_filter_shrink_enabled; \
+    int swap_cuckoo_filter_expansion_policy; \
+    unsigned long long swap_cuckoo_filter_max_table_size; \
+    int swap_cuckoo_filter_shrink_start_percent; \
+    int swap_cuckoo_filter_shrink_stop_percent; \
+    int swap_cuckoo_filter_shrink_stable_checks; \
+    int swap_cuckoo_filter_shrink_cpu_percent; \
+    int swap_cuckoo_filter_move_max_probes; \
     unsigned long long swap_cuckoo_filter_estimated_keys; \
     /* swap batch */ \
     struct swapBatchCtx *swap_batch_ctx; \
