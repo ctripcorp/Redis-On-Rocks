@@ -2540,6 +2540,7 @@ void absentCacheSetCapacity(absentCache *absent, size_t capacity);
 /* cold keys filter */
 #define COLDFILTER_FILT_BY_CUCKOO_FILTER 1
 #define COLDFILTER_FILT_BY_ABSENT_CACHE 2
+void coldFilterDisableCuckooFilters();
 
 typedef struct swapCuckooFilterStat {
   long long lookup_count;
