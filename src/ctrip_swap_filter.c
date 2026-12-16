@@ -29,7 +29,7 @@
 #include "ctrip_swap.h"
 #include "dict.h"
 
-static void coldFilterDisableCuckooFilters() {
+void coldFilterDisableCuckooFilters() {
     for (int i = 0; i < server.dbnum; i++) {
         redisDb *db = server.db+i;
         if (db->cold_filter->filter == NULL) continue;
@@ -98,6 +98,7 @@ void coldFilterAddKey(coldFilter *filter, sds key) {
             serverLog(LL_WARNING,
                     "Insert key(%s) to cuckoo filter(ntables=%ld,ntags=%ld,used_memory=%ld,load_factor=%.2f) failed, cuckoo filter turned off.",
                     key,stat.ntables,stat.ntags,stat.used_memory,stat.load_factor);
+            cuckooFilterClearStat(&stat);
         }
     }
 
@@ -236,6 +237,7 @@ sds genSwapCuckooFilterInfoString(sds info) {
         info = sdscatprintf(info,
                 "swap_cuckoo_filter%d:used_memory=%ld,tags=%ld,load_factor=%.2f\r\n",
                 i,cuckoo_stat->used_memory,cuckoo_stat->ntags,cuckoo_stat->load_factor);
+        cuckooFilterClearStat(cuckoo_stat);
     }
 
     return info;

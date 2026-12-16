@@ -107,6 +107,7 @@ set ::disk_tests {
 	swap/ported/unit/expire
 	swap/ported/unit/other
 	swap/integration/rordb
+	swap/integration/cuckoo_filter
 	swap/integration/client_rate_limit_bug
 	swap/integration/type_error
 	swap/integration/zset

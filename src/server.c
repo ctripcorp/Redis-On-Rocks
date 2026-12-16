@@ -2412,6 +2412,10 @@ int serverCron(struct aeEventLoop *eventLoop, long long id, void *clientData) {
         //try shrinking
         swapThreadsAutoScaleDownIfNeeded();
     }
+
+    run_with_period(100) {
+        cuckooFilterCron();
+    }
 #endif
     run_with_period(1000) {
         if (server.repl_mode->mode == REPL_MODE_XSYNC) {

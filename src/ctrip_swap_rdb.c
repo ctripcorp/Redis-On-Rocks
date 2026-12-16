@@ -1248,6 +1248,15 @@ void swapRdbLoadEnd(swapRdbLoadCtx *ctx, rio *rdb, int eoferr) {
         ctx->rordb_sstloaded = 1;
     }
 
+    if (ctx->rordb && !eoferr && server.swap_cuckoo_filter_enabled) {
+        for (int i = 0; i < server.dbnum; i++) {
+            redisDb *db = server.db + i;
+            if (db->cold_keys > 0 && (db->cold_filter == NULL || db->cold_filter->filter == NULL)) {
+                coldFilterDisableCuckooFilters();
+            }
+        }
+    }
+
     if (ctx->reopen_filter) {
         setFilterState(FILTER_STATE_OPEN);
         ctx->reopen_filter = 0;
