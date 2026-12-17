@@ -363,45 +363,94 @@ err:
     return C_ERR;
 }
 
+// static cuckooFilter *rordbLoadCuckooFilter(rio *rdb) {
+//     uint64_t len;
+//     cuckooFilter *cuckoo_filter = zcalloc(sizeof(cuckooFilter));
+
+//     if (rdbLoadLen(rdb,NULL) != RORRDB_CUCKOO_FILTER_FORMAT_V1) goto err;
+//     /* V1 is bound to use cuckooGenHashFunction */
+//     cuckoo_filter->hash_fn = cuckooGenHashFunction;
+//     if ((cuckoo_filter->bits_per_tag = rdbLoadLen(rdb,NULL)) == -1) goto err;
+//     if ((len = rdbLoadLen(rdb,NULL)) == RDB_LENERR) goto err;
+//     cuckoo_filter->ntables = len;
+//     cuckoo_filter->tables = zcalloc(cuckoo_filter->ntables*sizeof(cuckooTable));
+
+//     for (int i = 0; i < cuckoo_filter->ntables; i++) {
+//         cuckooTable *table = cuckoo_filter->tables+i;
+//         size_t data_bytes;
+
+//         if ((table->bits_per_tag = rdbLoadLen(rdb,NULL)) == RDB_LENERR) goto err;
+//         if ((table->bytes_per_bucket = rdbLoadLen(rdb,NULL)) == RDB_LENERR) goto err;
+//         if ((table->nbuckets = rdbLoadLen(rdb,NULL)) == RDB_LENERR) goto err;
+
+//         if ((len = rdbLoadLen(rdb,NULL)) == RDB_LENERR) goto err;
+//         table->victim.used = len;
+//         if ((len = rdbLoadLen(rdb,NULL)) == RDB_LENERR) goto err;
+//         table->victim.tag = len;
+//         if ((len = rdbLoadLen(rdb,NULL)) == RDB_LENERR) goto err;
+//         table->victim.index = len;
+
+//         if ((table->ntags = rdbLoadLen(rdb,NULL)) == RDB_LENERR) goto err;
+
+//         data_bytes = table->bytes_per_bucket*table->nbuckets;
+//         table->data = zcalloc(data_bytes);
+//         if (rioRead(rdb,table->data,data_bytes) == 0) goto err;
+//     }
+
+//     return cuckoo_filter;
+// err:
+//     if (cuckoo_filter) cuckooFilterFree(cuckoo_filter);
+//     return NULL;
+// }
+
 static cuckooFilter *rordbLoadCuckooFilter(rio *rdb) {
     uint64_t len;
-    cuckooFilter *cuckoo_filter = zcalloc(sizeof(cuckooFilter));
+    cuckooFilter *filter = NULL;
+    if (rdbLoadLen(rdb, NULL) != RORRDB_CUCKOO_FILTER_FORMAT_V1) goto err;
+    int bits_per_tag = (int)rdbLoadLen(rdb, NULL);
+    if (bits_per_tag == -1) goto err;
+    if (bits_per_tag != 8 && bits_per_tag != 12 && bits_per_tag != 16 && bits_per_tag != 32) goto err;
+    int file_tables = rdbLoadLen(rdb, NULL);
+    if (file_tables == -1) goto err;
+    filter = cuckooFilterNew(
+                cuckooGenHashFunction,
+                server.swap_cuckoo_filter_bit_type,
+                server.swap_cuckoo_filter_estimated_keys);
+    if (filter->bits_per_tag != bits_per_tag) goto err;
 
-    if (rdbLoadLen(rdb,NULL) != RORRDB_CUCKOO_FILTER_FORMAT_V1) goto err;
-    /* V1 is bound to use cuckooGenHashFunction */
-    cuckoo_filter->hash_fn = cuckooGenHashFunction;
-    if ((cuckoo_filter->bits_per_tag = rdbLoadLen(rdb,NULL)) == -1) goto err;
-    if ((len = rdbLoadLen(rdb,NULL)) == RDB_LENERR) goto err;
-    cuckoo_filter->ntables = len;
-    cuckoo_filter->tables = zcalloc(cuckoo_filter->ntables*sizeof(cuckooTable));
+    for (int i = 0; i < file_tables; i++) {
+        cuckooTable old = {0};
+        if ((old.bits_per_tag = rdbLoadLen(rdb, NULL)) == RDB_LENERR) goto err;
+        if ((old.bytes_per_bucket = rdbLoadLen(rdb, NULL)) == RDB_LENERR) goto err;
+        if ((old.nbuckets = rdbLoadLen(rdb, NULL)) == RDB_LENERR) goto err;
 
-    for (int i = 0; i < cuckoo_filter->ntables; i++) {
-        cuckooTable *table = cuckoo_filter->tables+i;
-        size_t data_bytes;
+        if ((len = rdbLoadLen(rdb, NULL)) > 1) goto err;
+        old.victim.used = len;
+        if ((len = rdbLoadLen(rdb, NULL)) > UINT32_MAX) goto err;
+        old.victim.tag = len;
+        if ((old.victim.index = rdbLoadLen(rdb, NULL)) == RDB_LENERR) goto err;
+        if ((old.ntags = rdbLoadLen(rdb, NULL)) == RDB_LENERR) goto err;
 
-        if ((table->bits_per_tag = rdbLoadLen(rdb,NULL)) == RDB_LENERR) goto err;
-        if ((table->bytes_per_bucket = rdbLoadLen(rdb,NULL)) == RDB_LENERR) goto err;
-        if ((table->nbuckets = rdbLoadLen(rdb,NULL)) == RDB_LENERR) goto err;
+        size_t data_bytes = old.bytes_per_bucket * old.nbuckets;
+        old.data = zcalloc(data_bytes);
+        if (rioRead(rdb,old.data,data_bytes) == 0) {
+            zfree(old.data); 
+            goto err;
+        }
 
-        if ((len = rdbLoadLen(rdb,NULL)) == RDB_LENERR) goto err;
-        table->victim.used = len;
-        if ((len = rdbLoadLen(rdb,NULL)) == RDB_LENERR) goto err;
-        table->victim.tag = len;
-        if ((len = rdbLoadLen(rdb,NULL)) == RDB_LENERR) goto err;
-        table->victim.index = len;
-
-        if ((table->ntags = rdbLoadLen(rdb,NULL)) == RDB_LENERR) goto err;
-
-        data_bytes = table->bytes_per_bucket*table->nbuckets;
-        table->data = zcalloc(data_bytes);
-        if (rioRead(rdb,table->data,data_bytes) == 0) goto err;
+        if (cuckooFilterMergeTable(filter, &old) == CUCKOO_ERR) {
+            zfree(old.data);
+            goto err;
+        }
+        zfree(old.data);
     }
-
-    return cuckoo_filter;
+    return filter;
 err:
-    if (cuckoo_filter) cuckooFilterFree(cuckoo_filter);
+    cuckooFilterFree(filter);
     return NULL;
 }
+
+
 
 static int rdbSaveObjectMeta(rio *rdb, robj *key, objectMeta *object_meta) {
     int opcode = rordbOpcodeFromSwapType(object_meta->swap_type);
@@ -675,6 +724,8 @@ int swapRordbTest(int argc, char *argv[], int accurate) {
     }
 
     TEST("rordb: save & load cuckoo filter") {
+        unsigned long long old_saved_keys = server.swap_cuckoo_filter_estimated_keys;
+        server.swap_cuckoo_filter_estimated_keys = 16;
         rio _rdb, *rdb = &_rdb;
         cuckooFilter *origin, *loaded;
 
@@ -696,6 +747,7 @@ int swapRordbTest(int argc, char *argv[], int accurate) {
         cuckooFilterFree(origin);
         cuckooFilterFree(loaded);
         sdsfree(rdb->io.buffer.ptr);
+        server.swap_cuckoo_filter_estimated_keys = old_saved_keys;
     }
 
     TEST("rordb: save & load object meta") {

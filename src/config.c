@@ -142,6 +142,12 @@ configEnum cuckoo_filter_bit_type_enum[] = {
     {NULL, 0}
 };
 
+configEnum cuckoo_filter_expansion_policy_enum[] = {
+    {"geometric", CUCKOO_FILTER_EXPANSION_GEOMETRIC},
+    {"capped", CUCKOO_FILTER_EXPANSION_CAPPED},
+    {NULL, 0}
+};
+
 configEnum swap_ratelimit_policy_enum[] = {
     {"pause", SWAP_RATELIMIT_POLICY_PAUSE},
     {"reject_oom", SWAP_RATELIMIT_POLICY_REJECT_OOM},
@@ -2420,6 +2426,19 @@ static int updateSwapCuckooFilterEnabled(int val, int prev, const char **err) {
     return 1;
 }
 
+static int updateSwapCuckooFilterShrinkEnabled(int val, int prev, const char **err) {
+    UNUSED(err);
+    if (val != prev) {
+        for (int i = 0; i < server.dbnum; i++) {
+            cuckooFilter * filter = server.db[i].cold_filter->filter;
+            if (!filter) continue;
+            filter->shrink_checks = 0;
+            if (!val && !filter->is_shrink) cuckooFilterShrinkCancel(filter);
+        }
+    }
+    return 1;
+}
+
 static int updateSwapAbsentCacheEnabled(int val, int prev, const char **err) {
     UNUSED(err);
     if (prev != val) {
@@ -3187,6 +3206,7 @@ standardConfig configs[] = {
     createBoolConfig("swap-debug-trace-latency", NULL, MODIFIABLE_CONFIG, server.swap_debug_trace_latency, 0, NULL, NULL),
     createBoolConfig("swap-rordb-load-incremental-fsync", NULL, MODIFIABLE_CONFIG, server.swap_rordb_load_incremental_fsync, 1, NULL, NULL),
     createBoolConfig("swap-cuckoo-filter-enabled", NULL, MODIFIABLE_CONFIG, server.swap_cuckoo_filter_enabled, 1, NULL, updateSwapCuckooFilterEnabled),
+    createBoolConfig("swap-cuckoo-filter-shrink-enabled", NULL, MODIFIABLE_CONFIG, server.swap_cuckoo_filter_shrink_enabled, 0, NULL, updateSwapCuckooFilterShrinkEnabled),
     createBoolConfig("swap-absent-cache-enabled", NULL, MODIFIABLE_CONFIG, server.swap_absent_cache_enabled, 1, NULL, updateSwapAbsentCacheEnabled),
     createBoolConfig("swap-absent-cache-include-subkey", NULL, MODIFIABLE_CONFIG, server.swap_absent_cache_include_subkey, 1, NULL, NULL),
     createBoolConfig("swap-bgsave-fix-metalen-mismatch", NULL, MODIFIABLE_CONFIG, server.swap_bgsave_fix_metalen_mismatch, 0, NULL, NULL),
@@ -3253,6 +3273,7 @@ standardConfig configs[] = {
     createEnumConfig("rocksdb.data.blob_compression", "rocksdb.blob_compression", MODIFIABLE_CONFIG, rocksdb_compression_enum, server.rocksdb_data_blob_compression, rocksdb_snappy_compression, NULL, updateRocksdbDataBlobCompression),
     createEnumConfig("rocksdb.meta.blob_compression", NULL, MODIFIABLE_CONFIG, rocksdb_compression_enum, server.rocksdb_meta_blob_compression, rocksdb_snappy_compression, NULL, updateRocksdbMetaBlobCompression),
     createEnumConfig("swap-cuckoo-filter-bit-per-key", NULL, IMMUTABLE_CONFIG, cuckoo_filter_bit_type_enum, server.swap_cuckoo_filter_bit_type, CUCKOO_FILTER_BITS_PER_TAG_8, NULL, NULL),
+    createEnumConfig("swap-cuckoo-filter-expansion-policy", NULL, IMMUTABLE_CONFIG, cuckoo_filter_expansion_policy_enum, server.swap_cuckoo_filter_expansion_policy, 0, NULL, NULL),
     createEnumConfig("swap-ratelimit-policy", NULL, MODIFIABLE_CONFIG, swap_ratelimit_policy_enum, server.swap_ratelimit_policy, SWAP_RATELIMIT_POLICY_PAUSE, NULL, NULL),
     createEnumConfig("swap-swap-info-supported", NULL, MODIFIABLE_CONFIG, swap_info_supported_enum, server.swap_swap_info_supported, SWAP_INFO_SUPPORTED_AUTO, NULL, NULL),
     createEnumConfig("swap-swap-info-propagate-mode", NULL, MODIFIABLE_CONFIG, swap_info_propagate_mode_enum, server.swap_swap_info_propagate_mode, SWAP_INFO_PROPAGATE_BY_PING, NULL, NULL),
@@ -3325,6 +3346,11 @@ standardConfig configs[] = {
     createIntConfig("swap-persist-lag-millis", NULL, MODIFIABLE_CONFIG, 0, INT_MAX, server.swap_persist_lag_millis, 0, INTEGER_CONFIG, NULL, NULL),
     createIntConfig("swap-persist-inprogress-growth-rate", NULL, MODIFIABLE_CONFIG, 1, INT_MAX, server.swap_persist_inprogress_growth_rate, 500, INTEGER_CONFIG, NULL, NULL),
     createIntConfig("swap-flush-meta-deletes-percentage", NULL, MODIFIABLE_CONFIG, 0, 100, server.swap_flush_meta_deletes_percentage, 40, INTEGER_CONFIG, NULL, NULL),
+    createIntConfig("swap-cuckoo-filter-shrink-start-percent", NULL, MODIFIABLE_CONFIG, 0, 100, server.swap_cuckoo_filter_shrink_start_percent, 40, INTEGER_CONFIG, NULL, NULL),
+    createIntConfig("swap-cuckoo-filter-shrink-stop-percent", NULL, MODIFIABLE_CONFIG, 0, 100, server.swap_cuckoo_filter_shrink_stop_percent, 80, INTEGER_CONFIG, NULL, NULL),
+    createIntConfig("swap-cuckoo-filter-shrink-stable-checks", NULL, MODIFIABLE_CONFIG, 1, INT_MAX, server.swap_cuckoo_filter_shrink_stable_checks, 120, INTEGER_CONFIG, NULL, NULL),
+    createIntConfig("swap-cuckoo-filter-shrink-cpu-percent", NULL, MODIFIABLE_CONFIG, 1, 25, server.swap_cuckoo_filter_shrink_cpu_percent, 2, INTEGER_CONFIG, NULL, NULL),
+    createIntConfig("swap-cuckoo-filter-move-max-probes", NULL, MODIFIABLE_CONFIG, 0, CUCKOO_FILTER_MOVE_MAX_PROBES, server.swap_cuckoo_filter_move_max_probes, 0, INTEGER_CONFIG, NULL, NULL),
     createIntConfig("rocksdb.max_open_files", NULL, IMMUTABLE_CONFIG, -1, INT_MAX, server.rocksdb_max_open_files, -1, INTEGER_CONFIG, NULL, NULL),
     createIntConfig("rocksdb.data.max_write_buffer_number", "rocksdb.max_write_buffer_number", MODIFIABLE_CONFIG, 1, 256, server.rocksdb_data_max_write_buffer_number, 4, INTEGER_CONFIG, NULL, updateRocksdbDataMaxWriteBufferNumber),
     createIntConfig("rocksdb.meta.max_write_buffer_number", NULL, MODIFIABLE_CONFIG, 1, 256, server.rocksdb_meta_max_write_buffer_number, 3, INTEGER_CONFIG, NULL, updateRocksdbMetaMaxWriteBufferNumber),
@@ -3428,6 +3454,7 @@ standardConfig configs[] = {
     createULongLongConfig("swap-ttl-compact-period", NULL, MODIFIABLE_CONFIG, 1, 3600*24, server.swap_ttl_compact_period, 60, INTEGER_CONFIG, NULL, NULL),
     createULongLongConfig("swap-sst-age-limit-refresh-period", NULL, MODIFIABLE_CONFIG, 1, 3600*24, server.swap_sst_age_limit_refresh_period, 60, INTEGER_CONFIG, NULL, NULL),
     createULongLongConfig("swap-swap-info-slave-period", NULL, MODIFIABLE_CONFIG, 1, 3600*24, server.swap_swap_info_slave_period, 60, INTEGER_CONFIG, NULL, NULL),
+    createULongLongConfig("swap-cuckoo-filter-max-table-size", NULL, IMMUTABLE_CONFIG, 256, LLONG_MAX, server.swap_cuckoo_filter_max_table_size, 256UL*1024*1024, MEMORY_CONFIG, NULL, NULL),
 #endif
     createULongLongConfig("gtid-xsync-max-gap", NULL, MODIFIABLE_CONFIG, 0, ULLONG_MAX, server.gtid_xsync_max_gap, 60000, INTEGER_CONFIG, NULL, updateGtidXsyncMaxGap),
 

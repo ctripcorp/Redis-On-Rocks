@@ -37,6 +37,10 @@ static void coldFilterDisableCuckooFilters() {
         db->cold_filter->filter = NULL;
     }
     server.swap_cuckoo_filter_enabled = 0;
+    server.swap_cuckoo_filter_shrink_enabled = 0;
+    server.swap_cuckoo_filter_expansion_policy = 0;
+    server.swap_cuckoo_filter_shrink_start_percent = 0;
+    server.swap_cuckoo_filter_shrink_stop_percent = 0;
 }
 
 static inline

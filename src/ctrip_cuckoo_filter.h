@@ -38,6 +38,7 @@
 #define CUCKOO_UNUSED(V) ((void) V)
 
 #define CUCKOO_FILTER_MAX_ITERATION 500
+#define CUCKOO_FILTER_MOVE_MAX_PROBES 100
 #define CUCKOO_FILTER_TAGS_PER_BUCKET  4
 #define CUCKOO_FILTER_BUCKETS_EXPANSION 4
 #define CUCKOO_FILTER_MAX_TABLES 4
@@ -49,6 +50,10 @@
 #define CUCKOO_FILTER_BITS_PER_TAG_16 2
 #define CUCKOO_FILTER_BITS_PER_TAG_32 3
 #define CUCKOO_FILTER_BITS_PER_TAG_TYPES 4
+
+#define CUCKOO_FILTER_EXPANSION_GEOMETRIC 0
+#define CUCKOO_FILTER_EXPANSION_CAPPED 1
+
 
 typedef uint64_t (*cuckoo_hash_fn)(const void *key, int klen);
 
@@ -81,6 +86,10 @@ typedef struct cuckooFilter {
   int bits_per_tag;
   int ntables;
   cuckooTable *tables;
+  size_t shrink_cursor;
+  int is_shrink; //is shrink 
+  int shrink_checks; //check count
+
 } cuckooFilter;
 
 /* hash function with static seed(so that cuckoo filter can reload) */
@@ -99,5 +108,10 @@ int cuckooFilterDelete(cuckooFilter *filter, const char *key, size_t klen);
 void cuckooFilterGetStat(cuckooFilter *filter, cuckooFilterStat *stat);
 /* Get filter used memory */
 size_t cuckooFilterUsedMemory(cuckooFilter *filter);
+
+void cuckooFilterCron();
+
+int cuckooFilterMergeTable(cuckooFilter *filter, cuckooTable* table);
+void cuckooFilterShrinkCancel(cuckooFilter *filter);
 
 #endif

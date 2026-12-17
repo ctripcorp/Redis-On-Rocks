@@ -291,6 +291,9 @@ cuckooFilter *cuckooFilterNew(cuckoo_hash_fn hash_fn, int bits_per_tag_type,
     filter->ntables = 1;
     filter->tables = cuckoo_malloc(sizeof(cuckooTable));
     cuckooTableInit(filter->tables,filter->bits_per_tag,nbuckets);
+    filter->is_shrink = 0;
+    filter->shrink_checks = 0;
+    filter->shrink_cursor = 0;
     return filter;
 }
 
@@ -303,20 +306,269 @@ void cuckooFilterFree(cuckooFilter *filter) {
     cuckoo_free(filter);
 }
 
+void cuckooFilterShrinkCancel(cuckooFilter *filter) {
+    filter->is_shrink = 0;
+    filter->shrink_checks = 0;
+    filter->shrink_cursor = 0;
+}
+
+size_t cuckooFilterMaxBuckets(size_t bytes_per_bucket) {
+    size_t buckets = CUCKOO_FILTER_TABLE_MIN_BUCKETS;
+    while (buckets <= server.swap_cuckoo_filter_max_table_size/bytes_per_bucket/2) 
+        buckets *=2;
+    return buckets;
+}
+
+double cuckooFilterShrinkLoad(cuckooFilter *filter) {
+    cuckooTable *dst = filter->tables + filter->ntables - 2;
+    cuckooTable *src = dst + 1;
+    return ((double)src->ntags + dst ->ntags)/(dst->nbuckets * CUCKOO_FILTER_TAGS_PER_BUCKET);
+}
+
+void cuckooFilterShrinkStart(cuckooFilter *filter) {
+    assert(filter != NULL && filter->ntables >= 2);
+    assert(!filter->is_shrink);
+    filter->is_shrink = 1;
+    filter->shrink_cursor = 0;
+}
+
+typedef struct cuckooMoveNode {
+    int parent;
+    int parent_slot;
+    size_t bucket;
+} cuckooMoveNode;
+
+typedef struct cuckooBucketBloom {
+    uint64_t bits[4];
+} cuckooBucketBloom;
+
+static inline int cuckooBucketBloomMayContain(const cuckooBucketBloom *bloom, size_t bucket) {
+    return (bloom->bits[(bucket >> 6) & 3] >> (bucket & 63)) & 1;
+}
+
+static inline void cuckooBucketBloomAdd(cuckooBucketBloom *bloom, size_t bucket) {
+    bloom->bits[(bucket >> 6) & 3] |= 1ULL << (bucket & 63);
+}
+
+static int cuckooTableMoveTag(cuckooTable* dst, size_t index, uint32_t tag) {
+    size_t first = index & (dst->nbuckets - 1);
+    size_t second = cuckooTableAltIndex(dst, first, tag);
+    int nroots = (first == second) ? 1: 2;
+    int max_probes = server.swap_cuckoo_filter_move_max_probes + nroots;
+
+    cuckooBucketBloom bloom = {{0}};
+    cuckooMoveNode nodes[nroots * CUCKOO_FILTER_TAGS_PER_BUCKET + max_probes]; 
+    int nnodes = 0;
+
+    for (int i = 0; i < nroots; i++) {
+        nodes[nnodes++] = (cuckooMoveNode){-1, 0, i? second: first};
+        cuckooBucketBloomAdd(&bloom, i? second: first);
+    }
+
+    int cur = 0;
+    int slot = -1;
+    while (cur < max_probes && cur < nnodes) {
+        size_t bucket = nodes[cur].bucket;
+        for (int i = 0; i < CUCKOO_FILTER_TAGS_PER_BUCKET; i++) {
+            uint32_t t = cuckooTableReadTag(dst, bucket, i);
+            if (t == CUCKOO_TAG_NULL) {
+                slot = i;
+                goto found;
+            } else if (nnodes < nroots * CUCKOO_FILTER_TAGS_PER_BUCKET + max_probes) {
+                size_t next = cuckooTableAltIndex(dst, bucket, t);
+                if (cuckooBucketBloomMayContain(&bloom, next)) {
+                    int j = 0;
+                    while (j < nnodes && nodes[j].bucket != next) j++;
+                    if (j != nnodes) continue;
+                }
+                nodes[nnodes++] = (cuckooMoveNode){cur, i, next};
+                cuckooBucketBloomAdd(&bloom, next);
+            }
+        }
+        cur++;
+    }
+    return CUCKOO_ERR;
+found:
+    while (nodes[cur].parent != -1) {
+        const cuckooMoveNode *cur_node = &nodes[cur];
+        const cuckooMoveNode *parent = &nodes[cur_node->parent];
+        uint32_t moved = cuckooTableReadTag(dst, parent->bucket, cur_node->parent_slot);
+        cuckooTableWriteTag(dst, cur_node->bucket, slot, moved);
+        slot = cur_node->parent_slot;
+        cur = cur_node->parent;
+    }
+    cuckooTableWriteTag(dst, nodes[cur].bucket, slot, tag);
+    dst->ntags++;
+    return CUCKOO_OK;
+}
+
+void cuckooFilterCron(void) {
+    if (server.loading) return;
+    if (hasActiveChildProcess()) return; 
+    if (server.swap_cuckoo_filter_shrink_enabled) {
+        for (int dbid = 0; dbid < server.dbnum; dbid++) {
+            cuckooFilter *filter = server.db[dbid].cold_filter->filter;
+            if (!filter || filter->ntables < 2) continue;
+            
+            double load_percent = cuckooFilterShrinkLoad(filter);
+            cuckooTable *dst = filter->tables + filter->ntables - 2;
+            cuckooTable *src = dst + 1;
+            if (!filter->is_shrink) {
+                //check can shrink
+                if (load_percent >= server.swap_cuckoo_filter_shrink_start_percent/100.0) {
+                    filter->shrink_checks = 0;
+                    continue;
+                } 
+                
+                if (++filter->shrink_checks < server.swap_cuckoo_filter_shrink_stable_checks) {
+                    continue;
+                }
+                cuckooFilterShrinkStart(filter);
+            } 
+            if (load_percent > server.swap_cuckoo_filter_shrink_stop_percent/100.0) {
+                cuckooFilterShrinkCancel(filter);
+                continue;
+            }
+
+            //assert(src->nbuckets > dst->nbuckets);
+            long long budget = 1000000LL * server.swap_cuckoo_filter_shrink_cpu_percent / server.hz / 100;
+            if (budget < 1) budget = 1;
+            long long deadline = ustime() + budget;
+            unsigned int scanned = 0;
+            if (src->victim.used) {
+                if (cuckooTableMoveTag(dst, src->victim.index, src->victim.tag)) {
+                    cuckooFilterShrinkCancel(filter);
+                    return;
+                }
+                src->victim.used = 0;
+                src->ntags--;
+            }
+            
+            while (filter->shrink_cursor < src->nbuckets) {
+                size_t i = filter->shrink_cursor++;
+                for (int j = 0; j < 4; j++) {
+                    uint32_t tag = cuckooTableReadTag(src, i , j);
+                    if (!tag) continue;
+                    if (cuckooTableMoveTag(dst, i, tag)) {
+                        cuckooFilterShrinkCancel(filter);
+                        return;
+                    }
+                    cuckooTableWriteTag(src,i,j,0);
+                    src->ntags--;
+                }
+                if ((++scanned & 15) == 0 && ustime() >= deadline) break;
+            }
+            if (filter->shrink_cursor < src->nbuckets) return;
+            if (src->ntags || src->victim.used) {
+                filter->shrink_cursor = 0;
+                return;
+            }
+            if (!dst->victim.used) {
+                cuckooTableDeinit(src);
+                filter->ntables--;
+            } 
+            cuckooFilterShrinkCancel(filter);
+        }
+    }
+    
+}
+
 static int cuckooFilterExpand(cuckooFilter *filter) {
     cuckooTable *table = cuckooFilterCurrentTable(filter);
     size_t nbuckets = table->nbuckets*CUCKOO_FILTER_BUCKETS_EXPANSION;
     /* NOTE that we never expand more then 4 tables. */
-    if (filter->ntables >= CUCKOO_FILTER_MAX_TABLES)
-        return CUCKOO_ERR;
+    if (server.swap_cuckoo_filter_expansion_policy == CUCKOO_FILTER_EXPANSION_GEOMETRIC 
+        && filter->ntables >= CUCKOO_FILTER_MAX_TABLES) return CUCKOO_ERR;
+    if (server.swap_cuckoo_filter_expansion_policy == CUCKOO_FILTER_EXPANSION_CAPPED) {
+        size_t cap = cuckooFilterMaxBuckets(table->bytes_per_bucket);
+        if (nbuckets > cap) nbuckets = cap;
+    }
     /* i1 uses higher 32bit of hv, can't index more that 2^32 */
     if (nbuckets > UINT32_MAX) nbuckets = UINT32_MAX;
+    if(filter->is_shrink) cuckooFilterShrinkCancel(filter);
     filter->ntables++;
     filter->tables = cuckoo_realloc(filter->tables,
             filter->ntables*sizeof(cuckooTable));
     table = cuckooFilterCurrentTable(filter);
     cuckooTableInit(table,filter->bits_per_tag,nbuckets);
     return 0;
+}
+
+int cuckooFilterMergeTable(cuckooFilter* filter, cuckooTable* table) {
+    cuckooTable* current = cuckooFilterCurrentTable(filter);
+    if (server.swap_cuckoo_filter_shrink_enabled) {
+        if (current->nbuckets > table->nbuckets) {
+            goto err;
+        } else if (current->nbuckets == table->nbuckets && current->ntags == 0) {
+            void* data = current->data;
+            current->data = table->data;
+            table->data = data;
+            current->victim = table->victim;
+            current->ntags = table->ntags;
+        } else {
+            if (table->victim.used) {
+                if (cuckooTableMoveTag(current, table->victim.index, table->victim.tag) == CUCKOO_ERR) {
+                    if (current->victim.used) {
+                        if (cuckooFilterExpand(filter) == CUCKOO_ERR) goto err;
+                        current = cuckooFilterCurrentTable(filter);
+                        if (current->nbuckets > table->nbuckets ||
+                            cuckooTableMoveTag(current, table->victim.index, table->victim.tag) == CUCKOO_ERR) goto err;
+                        
+                    } else {
+                        current->victim.used = 1;
+                        current->victim.index = table->victim.index & (current->nbuckets - 1);
+                        current->victim.tag = table->victim.tag;
+                        current->ntags++;
+                    }
+                    
+                } 
+            }
+                
+            for (int j = 0; j < table->nbuckets; j++) {
+                for (int k = 0; k < 4; k++) {
+                    uint32_t tag = cuckooTableReadTag(table, j, k);
+                    if (!tag) continue;
+                    if (cuckooTableMoveTag(current, j, tag) == CUCKOO_ERR) {
+                        if (current->victim.used) {
+                            if (cuckooFilterExpand(filter) == CUCKOO_ERR) goto err;
+                            current = cuckooFilterCurrentTable(filter);
+                            if (current->nbuckets > table->nbuckets ||
+                                cuckooTableMoveTag(current, j, tag) == CUCKOO_ERR) goto err;
+                        } else {
+                            current->victim.used = 1;
+                            current->victim.index = j & (current->nbuckets - 1);
+                            current->victim.tag = tag;
+                            current->ntags++;
+                        }
+                        
+                            
+                    }
+                }
+            }
+        }
+    } else {
+        if (current->nbuckets < table->nbuckets || current->ntags != 0) {
+            if (cuckooFilterExpand(filter) == CUCKOO_ERR) goto err;
+            current = cuckooFilterCurrentTable(filter);
+        } 
+        if (current->nbuckets != table->nbuckets ||
+            current->bits_per_tag != table->bits_per_tag ||
+            current->bytes_per_bucket != table->bytes_per_bucket) goto err;
+        
+        if (current->ntags == 0) {
+            void* data = current->data;
+            current->data = table->data;
+            table->data = data;
+            current->victim = table->victim;
+            current->ntags = table->ntags;
+        } else {
+            goto err;
+        }
+    }
+    
+    return CUCKOO_OK;
+err:
+    return CUCKOO_ERR;
 }
 
 int cuckooFilterInsert(cuckooFilter *filter, const char *key, size_t klen) {
