@@ -3031,7 +3031,7 @@ int swapDataBitmapTest(int argc, char **argv, int accurate) {
 
         int totally_out;
         bitmapSwapOut(purehot_data2, purehot_ctx2, 0, &totally_out);
-
+        purehot_meta2 = NULL;
         /* meta has been deleted as value. */
         meta = lookupMeta(purehot_data2->db,purehot_data2->key);
         test_assert(meta == NULL);
